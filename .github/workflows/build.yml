@@ -1,0 +1,1154 @@
+name: Build Camera Gesture APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Generate Android Project Files
+        run: |
+          mkdir -p app/src/main/java/com/gesture/notch
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "CameraGestureApp"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.gesture.notch"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.gesture.notch"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.CameraGesture">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".GestureAccessibilityService"
+                      android:exported="true"
+                      android:label="@string/app_name"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+                  <service
+                      android:name=".QuickToggleTileService"
+                      android:exported="true"
+                      android:icon="@drawable/ic_launcher_fg"
+                      android:label="@string/tile_label"
+                      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                      <intent-filter>
+                          <action android:name="android.service.quicksettings.action.QS_TILE" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/accessibility_desc"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="false"
+              android:notificationTimeout="100"
+              android:settingsActivity="com.gesture.notch.MainActivity" />
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Camera Gesture</string>
+              <string name="tile_label">Cam Gesture</string>
+              <string name="accessibility_desc">Places a touch gesture hotspot over the front camera cutout to launch apps. Does not read screen content, passwords, or UPI info.</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/colors.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#0F172A</color>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/themes.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.CameraGesture" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:statusBarColor">#0F172A</item>
+                  <item name="android:navigationBarColor">#0F172A</item>
+                  <item name="android:windowBackground">#0F172A</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_launcher_fg.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#38BDF8"
+                  android:pathData="M12,7a5,5 0,1 0,0 10a5,5 0,1 0,0 -10zM12,15a3,3 0,1 1,0 -6a3,3 0,1 1,0 6z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,20c-4.41,0 -8,-3.59 -8,-8s3.59,-8 8,-8 8,3.59 8,8 -3.59,8 -8,8z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/Prefs.kt
+          package com.gesture.notch
+
+          import android.content.Context
+
+          object Prefs {
+              private const val PREF_NAME = "camera_gesture_prefs"
+              const val ACTION_UPDATE = "com.gesture.notch.ACTION_UPDATE_OVERLAY"
+
+              const val KEY_SINGLE_CLICK = "g_single_click"
+              const val KEY_DOUBLE_CLICK = "g_double_click"
+              const val KEY_LONG_PRESS = "g_long_press"
+              const val KEY_SWIPE_RIGHT = "g_swipe_right"
+              const val KEY_SWIPE_LEFT = "g_swipe_left"
+              const val KEY_SWIPE_UP = "g_swipe_up"
+              const val KEY_SWIPE_DOWN = "g_swipe_down"
+              const val KEY_SWIPE_RIGHT_HOLD = "g_swipe_right_hold"
+              const val KEY_SWIPE_LEFT_HOLD = "g_swipe_left_hold"
+              const val KEY_SWIPE_UP_HOLD = "g_swipe_up_hold"
+              const val KEY_SWIPE_DOWN_HOLD = "g_swipe_down_hold"
+
+              private const val KEY_X = "ov_x"
+              private const val KEY_Y = "ov_y"
+              private const val KEY_W = "ov_w"
+              private const val KEY_H = "ov_h"
+              private const val KEY_ALPHA = "ov_alpha"
+              private const val KEY_ENABLED = "ov_enabled"
+              private const val KEY_VIBRATE = "ov_vibrate"
+
+              private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+              fun getApp(ctx: Context, key: String): String? = sp(ctx).getString(key, null)
+
+              fun setApp(ctx: Context, key: String, pkg: String?) {
+                  sp(ctx).edit().apply {
+                      if (pkg.isNullOrBlank()) remove(key) else putString(key, pkg)
+                  }.apply()
+              }
+
+              fun getX(ctx: Context) = sp(ctx).getInt(KEY_X, 0)
+              fun setX(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_X, v).apply()
+
+              fun getY(ctx: Context) = sp(ctx).getInt(KEY_Y, 6)
+              fun setY(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_Y, v).apply()
+
+              fun getWidth(ctx: Context) = sp(ctx).getInt(KEY_W, 56)
+              fun setWidth(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_W, v).apply()
+
+              fun getHeight(ctx: Context) = sp(ctx).getInt(KEY_H, 34)
+              fun setHeight(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_H, v).apply()
+
+              fun getAlpha(ctx: Context) = sp(ctx).getInt(KEY_ALPHA, 35)
+              fun setAlpha(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_ALPHA, v).apply()
+
+              fun isOverlayEnabled(ctx: Context) = sp(ctx).getBoolean(KEY_ENABLED, true)
+              fun setOverlayEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(KEY_ENABLED, v).apply()
+
+              fun isVibrateEnabled(ctx: Context) = sp(ctx).getBoolean(KEY_VIBRATE, true)
+              fun setVibrateEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(KEY_VIBRATE, v).apply()
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/QuickToggleTileService.kt
+          package com.gesture.notch
+
+          import android.content.Intent
+          import android.service.quicksettings.Tile
+          import android.service.quicksettings.TileService
+
+          class QuickToggleTileService : TileService() {
+
+              override fun onStartListening() {
+                  super.onStartListening()
+                  refreshTile()
+              }
+
+              override fun onClick() {
+                  super.onClick()
+                  val next = !Prefs.isOverlayEnabled(this)
+                  Prefs.setOverlayEnabled(this, next)
+                  sendBroadcast(Intent(Prefs.ACTION_UPDATE).setPackage(packageName))
+                  refreshTile()
+              }
+
+              private fun refreshTile() {
+                  val tile = qsTile ?: return
+                  val active = Prefs.isOverlayEnabled(this)
+                  tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                  tile.label = if (active) "Cam Gesture ON" else "Cam Gesture OFF"
+                  tile.updateTile()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/GestureAccessibilityService.kt
+          package com.gesture.notch
+
+          import android.accessibilityservice.AccessibilityService
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.WindowManager
+          import android.view.accessibility.AccessibilityEvent
+          import android.widget.Toast
+          import androidx.core.content.ContextCompat
+          import kotlin.math.abs
+          import kotlin.math.hypot
+
+          class GestureAccessibilityService : AccessibilityService() {
+
+              private enum class SwipeDir { RIGHT, LEFT, UP, DOWN }
+
+              private var windowManager: WindowManager? = null
+              private var overlayView: View? = null
+              private var layoutParams: WindowManager.LayoutParams? = null
+              private val handler = Handler(Looper.getMainLooper())
+
+              private var downRawX = 0f
+              private var downRawY = 0f
+              private var hasMovedBeyondTapSlop = false
+              private var actionTriggered = false
+              private var isDoubleTapPending = false
+              private var isSecondTap = false
+              private var currentSwipeDir: SwipeDir? = null
+
+              private val tapSlopPx by lazy { dpToPx(12).toFloat() }
+              private val swipeThresholdPx by lazy { dpToPx(24).toFloat() }
+
+              private val longPressRunnable = Runnable {
+                  if (!hasMovedBeyondTapSlop && !actionTriggered) {
+                      actionTriggered = true
+                      vibrate(45)
+                      launchForGesture(Prefs.KEY_LONG_PRESS)
+                      setHighlight(false)
+                  }
+              }
+
+              private val singleTapRunnable = Runnable {
+                  isDoubleTapPending = false
+                  vibrate(20)
+                  launchForGesture(Prefs.KEY_SINGLE_CLICK)
+              }
+
+              private val swipeHoldRunnable = Runnable {
+                  val dir = currentSwipeDir
+                  if (!actionTriggered && dir != null) {
+                      actionTriggered = true
+                      vibrate(75)
+                      val key = when (dir) {
+                          SwipeDir.RIGHT -> Prefs.KEY_SWIPE_RIGHT_HOLD
+                          SwipeDir.LEFT -> Prefs.KEY_SWIPE_LEFT_HOLD
+                          SwipeDir.UP -> Prefs.KEY_SWIPE_UP_HOLD
+                          SwipeDir.DOWN -> Prefs.KEY_SWIPE_DOWN_HOLD
+                      }
+                      launchForGesture(key)
+                      setHighlight(false)
+                  }
+              }
+
+              private val updateReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context?, intent: Intent?) {
+                      createOrUpdateOverlay()
+                  }
+              }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  ContextCompat.registerReceiver(
+                      this,
+                      updateReceiver,
+                      IntentFilter(Prefs.ACTION_UPDATE),
+                      ContextCompat.RECEIVER_NOT_EXPORTED
+                  )
+                  createOrUpdateOverlay()
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {}
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  clearTimers()
+                  try {
+                      unregisterReceiver(updateReceiver)
+                  } catch (_: Exception) {}
+                  removeOverlay()
+              }
+
+              private fun removeOverlay() {
+                  overlayView?.let { v ->
+                      try {
+                          windowManager?.removeView(v)
+                      } catch (_: Exception) {}
+                  }
+                  overlayView = null
+              }
+
+              private fun createOrUpdateOverlay() {
+                  if (!Prefs.isOverlayEnabled(this)) {
+                      removeOverlay()
+                      return
+                  }
+
+                  val params = WindowManager.LayoutParams(
+                      dpToPx(Prefs.getWidth(this)),
+                      dpToPx(Prefs.getHeight(this)),
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                      x = dpToPx(Prefs.getX(this@GestureAccessibilityService))
+                      y = dpToPx(Prefs.getY(this@GestureAccessibilityService))
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          layoutInDisplayCutoutMode =
+                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                      }
+                  }
+                  layoutParams = params
+
+                  if (overlayView == null) {
+                      val view = View(this).apply {
+                          setOnTouchListener { _, event -> handleTouch(event) }
+                      }
+                      overlayView = view
+                      applyNormalBackground(view)
+                      try {
+                          windowManager?.addView(view, params)
+                      } catch (_: Exception) {}
+                  } else {
+                      overlayView?.let { view ->
+                          applyNormalBackground(view)
+                          try {
+                              windowManager?.updateViewLayout(view, params)
+                          } catch (_: Exception) {}
+                      }
+                  }
+              }
+
+              private fun applyNormalBackground(view: View) {
+                  val alphaPercent = Prefs.getAlpha(this).coerceIn(0, 100)
+                  if (alphaPercent == 0) {
+                      view.setBackgroundColor(Color.TRANSPARENT)
+                      return
+                  }
+                  val fillAlpha = (alphaPercent * 255 / 100).coerceIn(10, 220)
+                  val strokeAlpha = (fillAlpha + 50).coerceAtMost(255)
+                  val bg = GradientDrawable().apply {
+                      shape = GradientDrawable.RECTANGLE
+                      cornerRadius = dpToPx(24).toFloat()
+                      setColor(Color.argb(fillAlpha, 56, 189, 248))
+                      setStroke(dpToPx(1), Color.argb(strokeAlpha, 255, 255, 255))
+                  }
+                  view.background = bg
+              }
+
+              private fun setHighlight(active: Boolean) {
+                  val view = overlayView ?: return
+                  if (!active) {
+                      applyNormalBackground(view)
+                      return
+                  }
+                  val bg = GradientDrawable().apply {
+                      shape = GradientDrawable.RECTANGLE
+                      cornerRadius = dpToPx(24).toFloat()
+                      setColor(Color.argb(140, 34, 211, 238))
+                      setStroke(dpToPx(2), Color.WHITE)
+                  }
+                  view.background = bg
+              }
+
+              private fun handleTouch(event: MotionEvent): Boolean {
+                  when (event.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          if (isDoubleTapPending) {
+                              handler.removeCallbacks(singleTapRunnable)
+                              isDoubleTapPending = false
+                              isSecondTap = true
+                          } else {
+                              isSecondTap = false
+                          }
+                          downRawX = event.rawX
+                          downRawY = event.rawY
+                          hasMovedBeyondTapSlop = false
+                          actionTriggered = false
+                          currentSwipeDir = null
+                          handler.removeCallbacks(longPressRunnable)
+                          handler.removeCallbacks(swipeHoldRunnable)
+                          setHighlight(true)
+                          if (!isSecondTap) {
+                              handler.postDelayed(longPressRunnable, 600L)
+                          }
+                          return true
+                      }
+
+                      MotionEvent.ACTION_MOVE -> {
+                          if (actionTriggered) return true
+                          val dx = event.rawX - downRawX
+                          val dy = event.rawY - downRawY
+                          val dist = hypot(dx, dy)
+
+                          if (dist > tapSlopPx) {
+                              hasMovedBeyondTapSlop = true
+                              isSecondTap = false
+                              handler.removeCallbacks(longPressRunnable)
+                          }
+
+                          if (dist >= swipeThresholdPx) {
+                              val dir = if (abs(dx) >= abs(dy)) {
+                                  if (dx > 0) SwipeDir.RIGHT else SwipeDir.LEFT
+                              } else {
+                                  if (dy > 0) SwipeDir.DOWN else SwipeDir.UP
+                              }
+                              if (dir != currentSwipeDir) {
+                                  currentSwipeDir = dir
+                                  handler.removeCallbacks(swipeHoldRunnable)
+                                  vibrate(15)
+                                  handler.postDelayed(swipeHoldRunnable, 3000L)
+                              }
+                          } else if (currentSwipeDir != null) {
+                              currentSwipeDir = null
+                              handler.removeCallbacks(swipeHoldRunnable)
+                          }
+                          return true
+                      }
+
+                      MotionEvent.ACTION_UP -> {
+                          handler.removeCallbacks(longPressRunnable)
+                          handler.removeCallbacks(swipeHoldRunnable)
+                          setHighlight(false)
+
+                          if (actionTriggered) {
+                              return true
+                          }
+
+                          val dir = currentSwipeDir
+                          if (dir != null) {
+                              vibrate(25)
+                              val key = when (dir) {
+                                  SwipeDir.RIGHT -> Prefs.KEY_SWIPE_RIGHT
+                                  SwipeDir.LEFT -> Prefs.KEY_SWIPE_LEFT
+                                  SwipeDir.UP -> Prefs.KEY_SWIPE_UP
+                                  SwipeDir.DOWN -> Prefs.KEY_SWIPE_DOWN
+                              }
+                              launchForGesture(key)
+                          } else if (!hasMovedBeyondTapSlop) {
+                              if (isSecondTap) {
+                                  isSecondTap = false
+                                  vibrate(30)
+                                  launchForGesture(Prefs.KEY_DOUBLE_CLICK)
+                              } else {
+                                  isDoubleTapPending = true
+                                  handler.postDelayed(singleTapRunnable, 250L)
+                              }
+                          }
+                          return true
+                      }
+
+                      MotionEvent.ACTION_CANCEL -> {
+                          clearTimers()
+                          isDoubleTapPending = false
+                          isSecondTap = false
+                          setHighlight(false)
+                          return true
+                      }
+                  }
+                  return false
+              }
+
+              private fun clearTimers() {
+                  handler.removeCallbacks(longPressRunnable)
+                  handler.removeCallbacks(swipeHoldRunnable)
+                  handler.removeCallbacks(singleTapRunnable)
+              }
+
+              private fun launchForGesture(prefKey: String) {
+                  val pkg = Prefs.getApp(this, prefKey) ?: return
+                  val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+                  if (launchIntent == null) {
+                      Toast.makeText(this, "App not found", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  launchIntent.addFlags(
+                      Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                  )
+                  try {
+                      startActivity(launchIntent)
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Cannot open app", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun vibrate(ms: Long) {
+                  if (!Prefs.isVibrateEnabled(this)) return
+                  try {
+                      val effect = VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(effect)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          (getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)?.vibrate(effect)
+                      }
+                  } catch (_: Exception) {}
+              }
+
+              private fun dpToPx(dp: Int): Int =
+                  TypedValue.applyDimension(
+                      TypedValue.COMPLEX_UNIT_DIP,
+                      dp.toFloat(),
+                      resources.displayMetrics
+                  ).toInt()
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/MainActivity.kt
+          package com.gesture.notch
+
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.Editable
+          import android.text.TextWatcher
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.*
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.appcompat.widget.SwitchCompat
+
+          class MainActivity : AppCompatActivity() {
+
+              private data class GestureSlot(val key: String, val title: String)
+              private data class AppEntry(val name: String, val packageName: String, val icon: Drawable)
+
+              private val gestureSlots = listOf(
+                  GestureSlot(Prefs.KEY_SINGLE_CLICK, "1. Single Click (1 Tap)"),
+                  GestureSlot(Prefs.KEY_DOUBLE_CLICK, "2. Double Click (2 Taps)"),
+                  GestureSlot(Prefs.KEY_LONG_PRESS, "3. Long Press"),
+                  GestureSlot(Prefs.KEY_SWIPE_RIGHT, "4. Swipe Right (Valathu)"),
+                  GestureSlot(Prefs.KEY_SWIPE_LEFT, "5. Swipe Left (Idathu)"),
+                  GestureSlot(Prefs.KEY_SWIPE_UP, "6. Swipe Up (Mela)"),
+                  GestureSlot(Prefs.KEY_SWIPE_DOWN, "7. Swipe Down (Keela)"),
+                  GestureSlot(Prefs.KEY_SWIPE_RIGHT_HOLD, "8. Swipe Right + Hold 3 sec"),
+                  GestureSlot(Prefs.KEY_SWIPE_LEFT_HOLD, "9. Swipe Left + Hold 3 sec"),
+                  GestureSlot(Prefs.KEY_SWIPE_UP_HOLD, "10. Swipe Up + Hold 3 sec"),
+                  GestureSlot(Prefs.KEY_SWIPE_DOWN_HOLD, "11. Swipe Down + Hold 3 sec")
+              )
+
+              private lateinit var statusText: TextView
+              private val slotSubtitleViews = mutableMapOf<String, TextView>()
+              private val appNameCache = mutableMapOf<String, String>()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(buildUi())
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refreshStatus()
+                  refreshAllGestureLabels()
+              }
+
+              private fun buildUi(): View {
+                  val scroll = ScrollView(this).apply {
+                      setBackgroundColor(Color.parseColor("#0F172A"))
+                  }
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(20), dp(16), dp(32))
+                  }
+                  scroll.addView(root)
+
+                  // Header
+                  root.addView(TextView(this).apply {
+                      text = "Camera Gesture Launcher"
+                      textSize = 22f
+                      setTextColor(Color.WHITE)
+                      setTypeface(typeface, android.graphics.Typeface.BOLD)
+                  })
+                  root.addView(TextView(this).apply {
+                      text = "Front camera mela floating gesture setup"
+                      textSize = 13f
+                      setTextColor(Color.parseColor("#94A3B8"))
+                      setPadding(0, dp(2), 0, dp(16))
+                  })
+
+                  // Accessibility Card
+                  val statusCard = makeCard()
+                  statusText = TextView(this).apply {
+                      textSize = 15f
+                      setTypeface(typeface, android.graphics.Typeface.BOLD)
+                  }
+                  statusCard.addView(statusText)
+
+                  statusCard.addView(TextView(this).apply {
+                      text = "UPI Safety: Screen reading & keylogging OFF la irukkum. Android 13+ la 'Restricted Setting' error vantha, App Info -> 3 dots -> Allow restricted settings kodunga."
+                      textSize = 12f
+                      setTextColor(Color.parseColor("#CBD5E1"))
+                      setPadding(0, dp(6), 0, dp(12))
+                  })
+
+                  val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  btnRow.addView(makeButton("Accessibility Settings", "#0284C7") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                      marginEnd = dp(6)
+                  })
+                  btnRow.addView(makeButton("App Info (Restrict)", "#334155") {
+                      startActivity(
+                          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                      )
+                  }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                      marginStart = dp(6)
+                  })
+                  statusCard.addView(btnRow)
+
+                  // Toggles
+                  val enableSwitch = SwitchCompat(this).apply {
+                      text = "Floating Camera Hotspot Active"
+                      setTextColor(Color.WHITE)
+                      isChecked = Prefs.isOverlayEnabled(this@MainActivity)
+                      setPadding(0, dp(14), 0, dp(4))
+                      setOnCheckedChangeListener { _, checked ->
+                          Prefs.setOverlayEnabled(this@MainActivity, checked)
+                          notifyOverlayUpdate()
+                      }
+                  }
+                  statusCard.addView(enableSwitch)
+
+                  val vibrateSwitch = SwitchCompat(this).apply {
+                      text = "Vibration Feedback"
+                      setTextColor(Color.WHITE)
+                      isChecked = Prefs.isVibrateEnabled(this@MainActivity)
+                      setPadding(0, dp(6), 0, 0)
+                      setOnCheckedChangeListener { _, checked ->
+                          Prefs.setVibrateEnabled(this@MainActivity, checked)
+                      }
+                  }
+                  statusCard.addView(vibrateSwitch)
+                  root.addView(statusCard)
+
+                  // Position & Size Card
+                  val posCard = makeCard()
+                  posCard.addView(TextView(this).apply {
+                      text = "Camera Position & Size"
+                      textSize = 16f
+                      setTextColor(Color.parseColor("#38BDF8"))
+                      setTypeface(typeface, android.graphics.Typeface.BOLD)
+                      setPadding(0, 0, 0, dp(8))
+                  })
+
+                  lateinit var seekX: SeekBar
+                  lateinit var seekY: SeekBar
+                  lateinit var seekW: SeekBar
+                  lateinit var seekH: SeekBar
+                  lateinit var seekA: SeekBar
+
+                  seekX = addSlider(posCard, "Left / Right (X)", 300, Prefs.getX(this) + 150, { "${it - 150} dp" }) {
+                      Prefs.setX(this, it - 150)
+                      notifyOverlayUpdate()
+                  }
+                  seekY = addSlider(posCard, "Top / Down (Y)", 120, Prefs.getY(this), { "$it dp" }) {
+                      Prefs.setY(this, it)
+                      notifyOverlayUpdate()
+                  }
+                  seekW = addSlider(posCard, "Width", 180, Prefs.getWidth(this), { "${it.coerceAtLeast(20)} dp" }) {
+                      Prefs.setWidth(this, it.coerceAtLeast(20))
+                      notifyOverlayUpdate()
+                  }
+                  seekH = addSlider(posCard, "Height", 120, Prefs.getHeight(this), { "${it.coerceAtLeast(20)} dp" }) {
+                      Prefs.setHeight(this, it.coerceAtLeast(20))
+                      notifyOverlayUpdate()
+                  }
+                  seekA = addSlider(posCard, "Visibility (0% = Invisible)", 90, Prefs.getAlpha(this), { "$it%" }) {
+                      Prefs.setAlpha(this, it)
+                      notifyOverlayUpdate()
+                  }
+
+                  posCard.addView(makeButton("Reset Camera Center", "#334155") {
+                      Prefs.setX(this, 0)
+                      Prefs.setY(this, 6)
+                      Prefs.setWidth(this, 56)
+                      Prefs.setHeight(this, 34)
+                      Prefs.setAlpha(this, 35)
+                      seekX.progress = 150
+                      seekY.progress = 6
+                      seekW.progress = 56
+                      seekH.progress = 34
+                      seekA.progress = 35
+                      notifyOverlayUpdate()
+                  }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                      topMargin = dp(10)
+                  })
+                  root.addView(posCard)
+
+                  // 11 Gesture Slots
+                  root.addView(TextView(this).apply {
+                      text = "11 Gesture Actions (Tap to Choose App)"
+                      textSize = 16f
+                      setTextColor(Color.parseColor("#38BDF8"))
+                      setTypeface(typeface, android.graphics.Typeface.BOLD)
+                      setPadding(dp(4), dp(8), 0, dp(8))
+                  })
+
+                  gestureSlots.forEach { slot ->
+                      val itemCard = makeCard(bottomMarginDp = 10)
+                      itemCard.isClickable = true
+                      itemCard.isFocusable = true
+
+                      val titleTv = TextView(this).apply {
+                          text = slot.title
+                          textSize = 15f
+                          setTextColor(Color.WHITE)
+                          setTypeface(typeface, android.graphics.Typeface.BOLD)
+                      }
+                      val subTv = TextView(this).apply {
+                          textSize = 13f
+                          setPadding(0, dp(3), 0, 0)
+                      }
+                      slotSubtitleViews[slot.key] = subTv
+                      itemCard.addView(titleTv)
+                      itemCard.addView(subTv)
+
+                      itemCard.setOnClickListener { showAppPicker(slot) }
+                      root.addView(itemCard)
+                  }
+
+                  return scroll
+              }
+
+              private fun addSlider(
+                  parent: LinearLayout,
+                  label: String,
+                  max: Int,
+                  initial: Int,
+                  formatter: (Int) -> String,
+                  onChange: (Int) -> Unit
+              ): SeekBar {
+                  val row = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, dp(6), 0, 0)
+                  }
+                  val lbl = TextView(this).apply {
+                      text = label
+                      textSize = 13f
+                      setTextColor(Color.parseColor("#E2E8F0"))
+                  }
+                  val valTv = TextView(this).apply {
+                      text = formatter(initial)
+                      textSize = 13f
+                      setTextColor(Color.parseColor("#38BDF8"))
+                  }
+                  row.addView(lbl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  row.addView(valTv)
+                  parent.addView(row)
+
+                  val seek = SeekBar(this).apply {
+                      this.max = max
+                      this.progress = initial.coerceIn(0, max)
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                              valTv.text = formatter(p)
+                              if (fromUser) onChange(p)
+                          }
+                          override fun onStartTrackingTouch(sb: SeekBar?) {}
+                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                      })
+                  }
+                  parent.addView(seek)
+                  return seek
+              }
+
+              private fun makeCard(bottomMarginDp: Int = 14): LinearLayout {
+                  val bg = GradientDrawable().apply {
+                      setColor(Color.parseColor("#1E293B"))
+                      cornerRadius = dp(14).toFloat()
+                      setStroke(dp(1), Color.parseColor("#334155"))
+                  }
+                  return LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      background = bg
+                      setPadding(dp(14), dp(14), dp(14), dp(14))
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply {
+                          bottomMargin = dp(bottomMarginDp)
+                      }
+                  }
+              }
+
+              private fun makeButton(label: String, colorHex: String, onClick: () -> Unit): Button {
+                  val bg = GradientDrawable().apply {
+                      setColor(Color.parseColor(colorHex))
+                      cornerRadius = dp(10).toFloat()
+                  }
+                  return Button(this).apply {
+                      text = label
+                      isAllCaps = false
+                      textSize = 13f
+                      setTextColor(Color.WHITE)
+                      background = bg
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      setOnClickListener { onClick() }
+                  }
+              }
+
+              private fun refreshStatus() {
+                  val active = isAccessibilityServiceEnabled()
+                  if (active) {
+                      statusText.text = "Status: ACTIVE (Camera Gesture Ready)"
+                      statusText.setTextColor(Color.parseColor("#4ADE80"))
+                  } else {
+                      statusText.text = "Status: OFF (Accessibility Enable Pannunga)"
+                      statusText.setTextColor(Color.parseColor("#FB7185"))
+                  }
+              }
+
+              private fun isAccessibilityServiceEnabled(): Boolean {
+                  val enabled = Settings.Secure.getString(
+                      contentResolver,
+                      Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                  ) ?: return false
+                  return enabled.contains(packageName, ignoreCase = true)
+              }
+
+              private fun refreshAllGestureLabels() {
+                  gestureSlots.forEach { slot ->
+                      val pkg = Prefs.getApp(this, slot.key)
+                      val tv = slotSubtitleViews[slot.key] ?: return@forEach
+                      if (pkg.isNullOrEmpty()) {
+                          tv.text = "Not Set (Tap to select app)"
+                          tv.setTextColor(Color.parseColor("#64748B"))
+                      } else {
+                          val name = resolveAppName(pkg)
+                          tv.text = "$name ($pkg)"
+                          tv.setTextColor(Color.parseColor("#38BDF8"))
+                      }
+                  }
+              }
+
+              private fun resolveAppName(pkg: String): String {
+                  appNameCache[pkg]?.let { return it }
+                  return try {
+                      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+                      } else {
+                          @Suppress("DEPRECATION")
+                          packageManager.getApplicationInfo(pkg, 0)
+                      }
+                      val label = packageManager.getApplicationLabel(info).toString()
+                      appNameCache[pkg] = label
+                      label
+                  } catch (_: Exception) {
+                      pkg
+                  }
+              }
+
+              private fun showAppPicker(slot: GestureSlot) {
+                  val loading = AlertDialog.Builder(this)
+                      .setTitle(slot.title)
+                      .setMessage("Loading installed apps...")
+                      .setCancelable(false)
+                      .show()
+
+                  Thread {
+                      val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                      val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          packageManager.queryIntentActivities(
+                              mainIntent,
+                              PackageManager.ResolveInfoFlags.of(0L)
+                          )
+                      } else {
+                          @Suppress("DEPRECATION")
+                          packageManager.queryIntentActivities(mainIntent, 0)
+                      }
+
+                      val seen = HashSet<String>()
+                      val apps = resolved.mapNotNull { ri ->
+                          val pkg = ri.activityInfo.packageName
+                          if (!seen.add(pkg)) return@mapNotNull null
+                          val name = ri.loadLabel(packageManager).toString()
+                          appNameCache[pkg] = name
+                          AppEntry(name, pkg, ri.loadIcon(packageManager))
+                      }.sortedBy { it.name.lowercase() }
+
+                      runOnUiThread {
+                          loading.dismiss()
+                          if (isFinishing || isDestroyed) return@runOnUiThread
+                          openAppListDialog(slot, apps)
+                      }
+                  }.start()
+              }
+
+              private fun openAppListDialog(slot: GestureSlot, allApps: List<AppEntry>) {
+                  val container = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(12), dp(16), dp(8))
+                  }
+                  val searchBox = EditText(this).apply {
+                      hint = "Search app name..."
+                      setSingleLine(true)
+                  }
+                  val listView = ListView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          dp(380)
+                      )
+                  }
+                  container.addView(searchBox)
+                  container.addView(listView)
+
+                  val filtered = allApps.toMutableList()
+                  val adapter = object : BaseAdapter() {
+                      override fun getCount() = filtered.size
+                      override fun getItem(pos: Int) = filtered[pos]
+                      override fun getItemId(pos: Int) = pos.toLong()
+                      override fun getView(pos: Int, convertView: View?, parent: ViewGroup): View {
+                          val row = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                              orientation = LinearLayout.HORIZONTAL
+                              gravity = Gravity.CENTER_VERTICAL
+                              setPadding(dp(8), dp(10), dp(8), dp(10))
+                              addView(ImageView(this@MainActivity).apply {
+                                  tag = "icon"
+                                  layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                                      marginEnd = dp(12)
+                                  }
+                              })
+                              addView(TextView(this@MainActivity).apply {
+                                  tag = "name"
+                                  textSize = 15f
+                                  setTextColor(Color.WHITE)
+                              })
+                          }
+                          val item = filtered[pos]
+                          row.findViewWithTag<ImageView>("icon").setImageDrawable(item.icon)
+                          row.findViewWithTag<TextView>("name").text = item.name
+                          return row
+                      }
+                  }
+                  listView.adapter = adapter
+
+                  searchBox.addTextChangedListener(object : TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                          val q = s?.toString()?.trim()?.lowercase().orEmpty()
+                          filtered.clear()
+                          if (q.isEmpty()) {
+                              filtered.addAll(allApps)
+                          } else {
+                              filtered.addAll(allApps.filter {
+                                  it.name.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+                              })
+                          }
+                          adapter.notifyDataSetChanged()
+                      }
+                      override fun afterTextChanged(s: Editable?) {}
+                  })
+
+                  val dialog = AlertDialog.Builder(this)
+                      .setTitle(slot.title)
+                      .setView(container)
+                      .setNeutralButton("Clear / Remove") { _, _ ->
+                          Prefs.setApp(this, slot.key, null)
+                          refreshAllGestureLabels()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .create()
+
+                  listView.setOnItemClickListener { _, _, position, _ ->
+                      val chosen = filtered[position]
+                      Prefs.setApp(this, slot.key, chosen.packageName)
+                      refreshAllGestureLabels()
+                      dialog.dismiss()
+                  }
+
+                  dialog.show()
+              }
+
+              private fun notifyOverlayUpdate() {
+                  sendBroadcast(Intent(Prefs.ACTION_UPDATE).setPackage(packageName))
+              }
+
+              private fun dp(v: Int): Int =
+                  TypedValue.applyDimension(
+                      TypedValue.COMPLEX_UNIT_DIP,
+                      v.toFloat(),
+                      resources.displayMetrics
+                  ).toInt()
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CameraGesture-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
