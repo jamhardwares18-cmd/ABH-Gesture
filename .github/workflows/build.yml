@@ -27,7 +27,6 @@ jobs:
       - name: Generate Android Project Files
         run: |
           mkdir -p app/src/main/java/com/gesture/notch
-          mkdir -p app/src/main/res/xml
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/res/mipmap-anydpi-v26
@@ -79,8 +78,8 @@ jobs:
                   applicationId = "com.gesture.notch"
                   minSdk = 26
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0"
               }
 
               buildTypes {
@@ -109,6 +108,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.VIBRATE" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
@@ -136,16 +139,12 @@ jobs:
                   </activity>
 
                   <service
-                      android:name=".GestureAccessibilityService"
-                      android:exported="true"
-                      android:label="@string/app_name"
-                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-                      <intent-filter>
-                          <action android:name="android.accessibilityservice.AccessibilityService" />
-                      </intent-filter>
-                      <meta-data
-                          android:name="android.accessibilityservice"
-                          android:resource="@xml/accessibility_service_config" />
+                      android:name=".GestureOverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Floating camera gesture launcher overlay" />
                   </service>
 
                   <service
@@ -162,23 +161,11 @@ jobs:
           </manifest>
           EOF
 
-          cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:description="@string/accessibility_desc"
-              android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault"
-              android:canRetrieveWindowContent="false"
-              android:notificationTimeout="100"
-              android:settingsActivity="com.gesture.notch.MainActivity" />
-          EOF
-
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">Camera Gesture</string>
               <string name="tile_label">Cam Gesture</string>
-              <string name="accessibility_desc">Places a touch gesture hotspot over the front camera cutout to launch apps. Does not read screen content, passwords, or UPI info.</string>
           </resources>
           EOF
 
@@ -231,7 +218,6 @@ jobs:
 
           object Prefs {
               private const val PREF_NAME = "camera_gesture_prefs"
-              const val ACTION_UPDATE = "com.gesture.notch.ACTION_UPDATE_OVERLAY"
 
               const val KEY_SINGLE_CLICK = "g_single_click"
               const val KEY_DOUBLE_CLICK = "g_double_click"
@@ -266,13 +252,13 @@ jobs:
               fun getX(ctx: Context) = sp(ctx).getInt(KEY_X, 0)
               fun setX(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_X, v).apply()
 
-              fun getY(ctx: Context) = sp(ctx).getInt(KEY_Y, 6)
+              fun getY(ctx: Context) = sp(ctx).getInt(KEY_Y, 36)
               fun setY(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_Y, v).apply()
 
-              fun getWidth(ctx: Context) = sp(ctx).getInt(KEY_W, 56)
+              fun getWidth(ctx: Context) = sp(ctx).getInt(KEY_W, 64)
               fun setWidth(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_W, v).apply()
 
-              fun getHeight(ctx: Context) = sp(ctx).getInt(KEY_H, 34)
+              fun getHeight(ctx: Context) = sp(ctx).getInt(KEY_H, 32)
               fun setHeight(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_H, v).apply()
 
               fun getAlpha(ctx: Context) = sp(ctx).getInt(KEY_ALPHA, 35)
@@ -289,7 +275,7 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/gesture/notch/QuickToggleTileService.kt
           package com.gesture.notch
 
-          import android.content.Intent
+          import android.provider.Settings
           import android.service.quicksettings.Tile
           import android.service.quicksettings.TileService
 
@@ -304,13 +290,17 @@ jobs:
                   super.onClick()
                   val next = !Prefs.isOverlayEnabled(this)
                   Prefs.setOverlayEnabled(this, next)
-                  sendBroadcast(Intent(Prefs.ACTION_UPDATE).setPackage(packageName))
+                  if (next && Settings.canDrawOverlays(this)) {
+                      GestureOverlayService.startOrUpdate(this)
+                  } else {
+                      GestureOverlayService.stop(this)
+                  }
                   refreshTile()
               }
 
               private fun refreshTile() {
                   val tile = qsTile ?: return
-                  val active = Prefs.isOverlayEnabled(this)
+                  val active = Prefs.isOverlayEnabled(this) && Settings.canDrawOverlays(this)
                   tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
                   tile.label = if (active) "Cam Gesture ON" else "Cam Gesture OFF"
                   tile.updateTile()
@@ -318,42 +308,68 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > app/src/main/java/com/gesture/notch/GestureAccessibilityService.kt
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/GestureOverlayService.kt
           package com.gesture.notch
 
-          import android.accessibilityservice.AccessibilityService
-          import android.content.BroadcastReceiver
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
           import android.content.Context
           import android.content.Intent
-          import android.content.IntentFilter
+          import android.content.pm.ServiceInfo
           import android.graphics.Color
           import android.graphics.PixelFormat
           import android.graphics.drawable.GradientDrawable
           import android.os.Build
           import android.os.Handler
+          import android.os.IBinder
           import android.os.Looper
           import android.os.VibrationEffect
           import android.os.Vibrator
           import android.os.VibratorManager
+          import android.provider.Settings
           import android.util.TypedValue
           import android.view.Gravity
           import android.view.MotionEvent
           import android.view.View
           import android.view.WindowManager
-          import android.view.accessibility.AccessibilityEvent
           import android.widget.Toast
+          import androidx.core.app.NotificationCompat
           import androidx.core.content.ContextCompat
           import kotlin.math.abs
           import kotlin.math.hypot
 
-          class GestureAccessibilityService : AccessibilityService() {
+          class GestureOverlayService : Service() {
+
+              companion object {
+                  private const val CHANNEL_ID = "cam_gesture_channel"
+                  private const val NOTIF_ID = 101
+                  const val ACTION_UPDATE = "com.gesture.notch.UPDATE"
+                  const val ACTION_STOP = "com.gesture.notch.STOP"
+
+                  fun startOrUpdate(ctx: Context) {
+                      if (!Settings.canDrawOverlays(ctx) || !Prefs.isOverlayEnabled(ctx)) {
+                          stop(ctx)
+                          return
+                      }
+                      val intent = Intent(ctx, GestureOverlayService::class.java).apply {
+                          action = ACTION_UPDATE
+                      }
+                      ContextCompat.startForegroundService(ctx, intent)
+                  }
+
+                  fun stop(ctx: Context) {
+                      ctx.stopService(Intent(ctx, GestureOverlayService::class.java))
+                  }
+              }
 
               private enum class SwipeDir { RIGHT, LEFT, UP, DOWN }
 
               private var windowManager: WindowManager? = null
               private var overlayView: View? = null
-              private var layoutParams: WindowManager.LayoutParams? = null
               private val handler = Handler(Looper.getMainLooper())
+              private var foregroundStarted = false
 
               private var downRawX = 0f
               private var downRawY = 0f
@@ -397,35 +413,75 @@ jobs:
                   }
               }
 
-              private val updateReceiver = object : BroadcastReceiver() {
-                  override fun onReceive(context: Context?, intent: Intent?) {
-                      createOrUpdateOverlay()
-                  }
-              }
+              override fun onBind(intent: Intent?): IBinder? = null
 
-              override fun onServiceConnected() {
-                  super.onServiceConnected()
+              override fun onCreate() {
+                  super.onCreate()
                   windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                  ContextCompat.registerReceiver(
-                      this,
-                      updateReceiver,
-                      IntentFilter(Prefs.ACTION_UPDATE),
-                      ContextCompat.RECEIVER_NOT_EXPORTED
-                  )
-                  createOrUpdateOverlay()
               }
 
-              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_STOP || !Settings.canDrawOverlays(this) || !Prefs.isOverlayEnabled(this)) {
+                      removeOverlay()
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                          stopForeground(STOP_FOREGROUND_REMOVE)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          stopForeground(true)
+                      }
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
 
-              override fun onInterrupt() {}
+                  ensureForeground()
+                  createOrUpdateOverlay()
+                  return START_STICKY
+              }
 
               override fun onDestroy() {
                   super.onDestroy()
                   clearTimers()
-                  try {
-                      unregisterReceiver(updateReceiver)
-                  } catch (_: Exception) {}
                   removeOverlay()
+              }
+
+              private fun ensureForeground() {
+                  if (foregroundStarted) return
+                  foregroundStarted = true
+
+                  val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel(
+                          CHANNEL_ID,
+                          "Camera Gesture Service",
+                          NotificationManager.IMPORTANCE_MIN
+                      ).apply {
+                          setShowBadge(false)
+                      }
+                      mgr.createNotificationChannel(channel)
+                  }
+
+                  val openPi = PendingIntent.getActivity(
+                      this,
+                      0,
+                      Intent(this, MainActivity::class.java),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+
+                  val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+                      .setSmallIcon(R.drawable.ic_launcher_fg)
+                      .setContentTitle("Camera Gesture Active")
+                      .setContentText("Tap to configure gestures")
+                      .setOngoing(true)
+                      .setSilent(true)
+                      .setContentIntent(openPi)
+                      .setPriority(NotificationCompat.PRIORITY_MIN)
+                      .build()
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                      startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(NOTIF_ID, notif)
+                  }
               }
 
               private fun removeOverlay() {
@@ -438,29 +494,26 @@ jobs:
               }
 
               private fun createOrUpdateOverlay() {
-                  if (!Prefs.isOverlayEnabled(this)) {
-                      removeOverlay()
-                      return
-                  }
-
                   val params = WindowManager.LayoutParams(
                       dpToPx(Prefs.getWidth(this)),
                       dpToPx(Prefs.getHeight(this)),
-                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                           WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                      x = dpToPx(Prefs.getX(this@GestureAccessibilityService))
-                      y = dpToPx(Prefs.getY(this@GestureAccessibilityService))
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      x = dpToPx(Prefs.getX(this@GestureOverlayService))
+                      y = dpToPx(Prefs.getY(this@GestureOverlayService))
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          layoutInDisplayCutoutMode =
+                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                           layoutInDisplayCutoutMode =
                               WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                       }
                   }
-                  layoutParams = params
 
                   if (overlayView == null) {
                       val view = View(this).apply {
@@ -484,10 +537,10 @@ jobs:
               private fun applyNormalBackground(view: View) {
                   val alphaPercent = Prefs.getAlpha(this).coerceIn(0, 100)
                   if (alphaPercent == 0) {
-                      view.setBackgroundColor(Color.TRANSPARENT)
+                      view.setBackgroundColor(Color.argb(1, 0, 0, 0))
                       return
                   }
-                  val fillAlpha = (alphaPercent * 255 / 100).coerceIn(10, 220)
+                  val fillAlpha = (alphaPercent * 255 / 100).coerceIn(10, 200)
                   val strokeAlpha = (fillAlpha + 50).coerceAtMost(255)
                   val bg = GradientDrawable().apply {
                       shape = GradientDrawable.RECTANGLE
@@ -659,6 +712,7 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/gesture/notch/MainActivity.kt
           package com.gesture.notch
 
+          import android.Manifest
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.Color
@@ -678,6 +732,8 @@ jobs:
           import androidx.appcompat.app.AlertDialog
           import androidx.appcompat.app.AppCompatActivity
           import androidx.appcompat.widget.SwitchCompat
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
 
           class MainActivity : AppCompatActivity() {
 
@@ -705,12 +761,27 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(buildUi())
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                          != PackageManager.PERMISSION_GRANTED
+                      ) {
+                          ActivityCompat.requestPermissions(
+                              this,
+                              arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                              200
+                          )
+                      }
+                  }
               }
 
               override fun onResume() {
                   super.onResume()
                   refreshStatus()
                   refreshAllGestureLabels()
+                  if (Settings.canDrawOverlays(this) && Prefs.isOverlayEnabled(this)) {
+                      GestureOverlayService.startOrUpdate(this)
+                  }
               }
 
               private fun buildUi(): View {
@@ -731,13 +802,13 @@ jobs:
                       setTypeface(typeface, android.graphics.Typeface.BOLD)
                   })
                   root.addView(TextView(this).apply {
-                      text = "Front camera mela floating gesture setup"
+                      text = "UPI Safe Mode (No Accessibility Permission Needed)"
                       textSize = 13f
-                      setTextColor(Color.parseColor("#94A3B8"))
+                      setTextColor(Color.parseColor("#4ADE80"))
                       setPadding(0, dp(2), 0, dp(16))
                   })
 
-                  // Accessibility Card
+                  // Overlay Permission Card
                   val statusCard = makeCard()
                   statusText = TextView(this).apply {
                       textSize = 15f
@@ -746,19 +817,24 @@ jobs:
                   statusCard.addView(statusText)
 
                   statusCard.addView(TextView(this).apply {
-                      text = "UPI Safety: Screen reading & keylogging OFF la irukkum. Android 13+ la 'Restricted Setting' error vantha, App Info -> 3 dots -> Allow restricted settings kodunga."
+                      text = "1. 'Display Over Other Apps' allow pannunga.\n2. BHIM / GPay / Paytm ellam 100% work aagum.\n3. Note: Camera-ku keezh vilimbil (Y = 34-42 dp) vaithaal touch nalla work aagum."
                       textSize = 12f
                       setTextColor(Color.parseColor("#CBD5E1"))
                       setPadding(0, dp(6), 0, dp(12))
                   })
 
                   val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                  btnRow.addView(makeButton("Accessibility Settings", "#0284C7") {
-                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  btnRow.addView(makeButton("Allow Overlay", "#0284C7") {
+                      startActivity(
+                          Intent(
+                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:$packageName")
+                          )
+                      )
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                       marginEnd = dp(6)
                   })
-                  btnRow.addView(makeButton("App Info (Restrict)", "#334155") {
+                  btnRow.addView(makeButton("Battery / App Info", "#334155") {
                       startActivity(
                           Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
                       )
@@ -767,7 +843,6 @@ jobs:
                   })
                   statusCard.addView(btnRow)
 
-                  // Toggles
                   val enableSwitch = SwitchCompat(this).apply {
                       text = "Floating Camera Hotspot Active"
                       setTextColor(Color.WHITE)
@@ -812,16 +887,16 @@ jobs:
                       Prefs.setX(this, it - 150)
                       notifyOverlayUpdate()
                   }
-                  seekY = addSlider(posCard, "Top / Down (Y)", 120, Prefs.getY(this), { "$it dp" }) {
+                  seekY = addSlider(posCard, "Top / Down (Y)", 150, Prefs.getY(this), { "$it dp" }) {
                       Prefs.setY(this, it)
                       notifyOverlayUpdate()
                   }
-                  seekW = addSlider(posCard, "Width", 180, Prefs.getWidth(this), { "${it.coerceAtLeast(20)} dp" }) {
-                      Prefs.setWidth(this, it.coerceAtLeast(20))
+                  seekW = addSlider(posCard, "Width", 180, Prefs.getWidth(this), { "${it.coerceAtLeast(24)} dp" }) {
+                      Prefs.setWidth(this, it.coerceAtLeast(24))
                       notifyOverlayUpdate()
                   }
-                  seekH = addSlider(posCard, "Height", 120, Prefs.getHeight(this), { "${it.coerceAtLeast(20)} dp" }) {
-                      Prefs.setHeight(this, it.coerceAtLeast(20))
+                  seekH = addSlider(posCard, "Height", 120, Prefs.getHeight(this), { "${it.coerceAtLeast(24)} dp" }) {
+                      Prefs.setHeight(this, it.coerceAtLeast(24))
                       notifyOverlayUpdate()
                   }
                   seekA = addSlider(posCard, "Visibility (0% = Invisible)", 90, Prefs.getAlpha(this), { "$it%" }) {
@@ -829,16 +904,16 @@ jobs:
                       notifyOverlayUpdate()
                   }
 
-                  posCard.addView(makeButton("Reset Camera Center", "#334155") {
+                  posCard.addView(makeButton("Reset Near Camera", "#334155") {
                       Prefs.setX(this, 0)
-                      Prefs.setY(this, 6)
-                      Prefs.setWidth(this, 56)
-                      Prefs.setHeight(this, 34)
+                      Prefs.setY(this, 36)
+                      Prefs.setWidth(this, 64)
+                      Prefs.setHeight(this, 32)
                       Prefs.setAlpha(this, 35)
                       seekX.progress = 150
-                      seekY.progress = 6
-                      seekW.progress = 56
-                      seekH.progress = 34
+                      seekY.progress = 36
+                      seekW.progress = 64
+                      seekH.progress = 32
                       seekA.progress = 35
                       notifyOverlayUpdate()
                   }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -960,22 +1035,13 @@ jobs:
               }
 
               private fun refreshStatus() {
-                  val active = isAccessibilityServiceEnabled()
-                  if (active) {
-                      statusText.text = "Status: ACTIVE (Camera Gesture Ready)"
+                  if (Settings.canDrawOverlays(this)) {
+                      statusText.text = "Status: ACTIVE (UPI Safe Mode Ready)"
                       statusText.setTextColor(Color.parseColor("#4ADE80"))
                   } else {
-                      statusText.text = "Status: OFF (Accessibility Enable Pannunga)"
+                      statusText.text = "Status: OFF ('Allow Overlay' Click Pannunga)"
                       statusText.setTextColor(Color.parseColor("#FB7185"))
                   }
-              }
-
-              private fun isAccessibilityServiceEnabled(): Boolean {
-                  val enabled = Settings.Secure.getString(
-                      contentResolver,
-                      Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                  ) ?: return false
-                  return enabled.contains(packageName, ignoreCase = true)
               }
 
               private fun refreshAllGestureLabels() {
@@ -1132,7 +1198,7 @@ jobs:
               }
 
               private fun notifyOverlayUpdate() {
-                  sendBroadcast(Intent(Prefs.ACTION_UPDATE).setPackage(packageName))
+                  GestureOverlayService.startOrUpdate(this)
               }
 
               private fun dp(v: Int): Int =
