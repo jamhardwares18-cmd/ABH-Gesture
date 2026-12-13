@@ -57,7 +57,7 @@ jobs:
             echo "Using existing persistent app-signing.jks from repository."
           fi
 
-      - name: Generate Android Project Files
+      - name: Generate Gradle, Manifest & Resources
         run: |
           mkdir -p app/src/main/java/com/gesture/notch
           mkdir -p app/src/main/res/values
@@ -103,6 +103,8 @@ jobs:
               id("org.jetbrains.kotlin.android")
           }
 
+          val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
           android {
               namespace = "com.gesture.notch"
               compileSdk = 35
@@ -111,8 +113,8 @@ jobs:
                   applicationId = "com.gesture.notch"
                   minSdk = 26
                   targetSdk = 35
-                  versionCode = 10 + ${{ github.run_number }}
-                  versionName = "2.${{ github.run_number }}"
+                  versionCode = 10 + runNum
+                  versionName = "2.$runNum"
               }
 
               signingConfigs {
@@ -257,6 +259,8 @@ jobs:
           </adaptive-icon>
           EOF
 
+      - name: Generate Service & Helper Code
+        run: |
           cat << 'EOF' > app/src/main/java/com/gesture/notch/Prefs.kt
           package com.gesture.notch
 
@@ -755,6 +759,8 @@ jobs:
           }
           EOF
 
+      - name: Generate MainActivity Code
+        run: |
           cat << 'EOF' > app/src/main/java/com/gesture/notch/MainActivity.kt
           package com.gesture.notch
 
@@ -861,7 +867,7 @@ jobs:
                   statusCard.addView(statusText)
 
                   statusCard.addView(TextView(this).apply {
-                      text = "1. 'Display Over Other Apps' allow pannunga.\n2. BHIM / GPay / Paytm ellam 100% work aagum.\n3. Note: Camera-ku keezh vilimbil (Y = 34-42 dp) vaithaal touch nalla work aagum."
+                      text = "1. 'Allow Overlay' click panni permit kodunga.\n2. BHIM / GPay / Paytm ellam 100% work aagum.\n3. Camera-ku keezh vilimbil (Y = 34-42 dp) vaithaal touch nalla work aagum."
                       textSize = 12f
                       setTextColor(Color.parseColor("#CBD5E1"))
                       setPadding(0, dp(6), 0, dp(12))
