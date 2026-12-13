@@ -160,7 +160,6 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.VIBRATE" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
@@ -589,7 +588,7 @@ jobs:
                   val notif = NotificationCompat.Builder(this, CHANNEL_ID)
                       .setSmallIcon(R.drawable.ic_launcher_fg)
                       .setContentTitle("ABH Gesture Running")
-                      .setContentText("Tap to open • Hide via app 'Hide Notification'")
+                      .setContentText("Gesture Active")
                       .setOngoing(true)
                       .setSilent(true)
                       .setContentIntent(openPi)
@@ -834,7 +833,6 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/gesture/notch/MainActivity.kt
           package com.gesture.notch
 
-          import android.Manifest
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.Color
@@ -854,8 +852,6 @@ jobs:
           import androidx.appcompat.app.AlertDialog
           import androidx.appcompat.app.AppCompatActivity
           import androidx.appcompat.widget.SwitchCompat
-          import androidx.core.app.ActivityCompat
-          import androidx.core.content.ContextCompat
 
           class MainActivity : AppCompatActivity() {
 
@@ -886,18 +882,6 @@ jobs:
                   super.onCreate(savedInstanceState)
                   GestureOverlayService.ensureChannel(this)
                   setContentView(buildUi())
-
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                          != PackageManager.PERMISSION_GRANTED
-                      ) {
-                          ActivityCompat.requestPermissions(
-                              this,
-                              arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                              200
-                          )
-                      }
-                  }
               }
 
               override fun onResume() {
@@ -930,7 +914,7 @@ jobs:
                       setTypeface(typeface, android.graphics.Typeface.BOLD)
                   })
                   root.addView(TextView(this).apply {
-                      text = "Auto-Boot • Notification Safe • UPI Safe"
+                      text = "Silent Background • Auto-Boot • UPI Safe"
                       textSize = 13f
                       setTextColor(Color.parseColor("#4ADE80"))
                       setPadding(0, dp(2), 0, dp(16))
@@ -944,7 +928,7 @@ jobs:
                   statusCard.addView(statusText)
 
                   statusCard.addView(TextView(this).apply {
-                      text = "1. 'Allow Overlay' permit kodunga.\n2. Restart aanapram auto-start aaga: 'Autostart / Battery' -> Battery Unrestricted & Autostart ON pannunga.\n3. Notification marakka 'Hide Notification' -> Show notifications OFF pannunga (Gesture work aagum!)."
+                      text = "1. 'Allow Overlay' permit kodunga.\n2. Notification auto-va hide aagum (Android 13+).\n3. Restart aanapram auto-start aaga: 'Autostart / Battery' -> Battery Unrestricted & Autostart ON pannunga."
                       textSize = 12f
                       setTextColor(Color.parseColor("#CBD5E1"))
                       setPadding(0, dp(6), 0, dp(12))
@@ -961,20 +945,14 @@ jobs:
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                       marginEnd = dp(6)
                   })
-                  btnRow1.addView(makeButton("Hide Notification", "#0F766E") {
-                      openNotificationSettings()
+                  btnRow1.addView(makeButton("Autostart / Battery", "#334155") {
+                      startActivity(
+                          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                      )
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                       marginStart = dp(6)
                   })
                   statusCard.addView(btnRow1)
-
-                  statusCard.addView(makeButton("Autostart / Battery (App Info)", "#334155") {
-                      startActivity(
-                          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-                      )
-                  }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                      topMargin = dp(8)
-                  })
 
                   enableSwitch = SwitchCompat(this).apply {
                       text = "Floating Hotspot Active (ON / OFF)"
@@ -1099,22 +1077,6 @@ jobs:
                   }
 
                   return scroll
-              }
-
-              private fun openNotificationSettings() {
-                  GestureOverlayService.ensureChannel(this)
-                  try {
-                      val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-                          putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                          putExtra(Settings.EXTRA_CHANNEL_ID, GestureOverlayService.CHANNEL_ID)
-                      }
-                      startActivity(intent)
-                  } catch (_: Exception) {
-                      val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                          putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                      }
-                      startActivity(fallback)
-                  }
               }
 
               private fun addSlider(
