@@ -159,6 +159,7 @@ jobs:
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.VIBRATE" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
@@ -194,6 +195,18 @@ jobs:
                           android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                           android:value="Floating camera gesture launcher overlay" />
                   </service>
+
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                          <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                      </intent-filter>
+                  </receiver>
 
                   <service
                       android:name=".QuickToggleTileService"
@@ -326,6 +339,25 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/BootReceiver.kt
+          package com.gesture.notch
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.provider.Settings
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent?) {
+                  if (Settings.canDrawOverlays(context) && Prefs.isOverlayEnabled(context)) {
+                      try {
+                          GestureOverlayService.startOrUpdate(context)
+                      } catch (_: Exception) {}
+                  }
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/gesture/notch/QuickToggleTileService.kt
           package com.gesture.notch
 
@@ -365,6 +397,7 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/gesture/notch/GestureOverlayService.kt
           package com.gesture.notch
 
+          import android.app.AlarmManager
           import android.app.NotificationChannel
           import android.app.NotificationManager
           import android.app.PendingIntent
@@ -379,6 +412,7 @@ jobs:
           import android.os.Handler
           import android.os.IBinder
           import android.os.Looper
+          import android.os.SystemClock
           import android.os.VibrationEffect
           import android.os.Vibrator
           import android.os.VibratorManager
@@ -397,11 +431,24 @@ jobs:
           class GestureOverlayService : Service() {
 
               companion object {
-                  private const val CHANNEL_ID = "abh_gesture_channel"
+                  const val CHANNEL_ID = "abh_gesture_channel"
                   private const val NOTIF_ID = 101
                   const val ACTION_UPDATE = "com.gesture.notch.UPDATE"
                   const val ACTION_STOP = "com.gesture.notch.STOP"
-                  const val ACTION_PAUSE = "com.gesture.notch.PAUSE"
+
+                  fun ensureChannel(ctx: Context) {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          val mgr = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                          val channel = NotificationChannel(
+                              CHANNEL_ID,
+                              "ABH Gesture Service",
+                              NotificationManager.IMPORTANCE_MIN
+                          ).apply {
+                              setShowBadge(false)
+                          }
+                          mgr.createNotificationChannel(channel)
+                      }
+                  }
 
                   fun startOrUpdate(ctx: Context) {
                       if (!Settings.canDrawOverlays(ctx) || !Prefs.isOverlayEnabled(ctx)) {
@@ -476,13 +523,6 @@ jobs:
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  if (intent?.action == ACTION_PAUSE) {
-                      Prefs.setOverlayEnabled(this, false)
-                      removeOverlay()
-                      stopForegroundCompat()
-                      stopSelf()
-                      return START_NOT_STICKY
-                  }
                   if (intent?.action == ACTION_STOP || !Settings.canDrawOverlays(this) || !Prefs.isOverlayEnabled(this)) {
                       removeOverlay()
                       stopForegroundCompat()
@@ -490,9 +530,25 @@ jobs:
                       return START_NOT_STICKY
                   }
 
-                  ensureForeground()
+                  ensureForeground(forceRepublish = true)
                   createOrUpdateOverlay()
                   return START_STICKY
+              }
+
+              override fun onTaskRemoved(rootIntent: Intent?) {
+                  super.onTaskRemoved(rootIntent)
+                  if (Prefs.isOverlayEnabled(this) && Settings.canDrawOverlays(this)) {
+                      try {
+                          val pi = PendingIntent.getBroadcast(
+                              applicationContext,
+                              3,
+                              Intent(applicationContext, BootReceiver::class.java),
+                              PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                          )
+                          val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                          am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 800L, pi)
+                      } catch (_: Exception) {}
+                  }
               }
 
               private fun stopForegroundCompat() {
@@ -510,21 +566,11 @@ jobs:
                   removeOverlay()
               }
 
-              private fun ensureForeground() {
-                  if (foregroundStarted) return
+              private fun ensureForeground(forceRepublish: Boolean = false) {
+                  if (foregroundStarted && !forceRepublish) return
                   foregroundStarted = true
 
-                  val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      val channel = NotificationChannel(
-                          CHANNEL_ID,
-                          "ABH Gesture Service",
-                          NotificationManager.IMPORTANCE_MIN
-                      ).apply {
-                          setShowBadge(false)
-                      }
-                      mgr.createNotificationChannel(channel)
-                  }
+                  ensureChannel(this)
 
                   val openPi = PendingIntent.getActivity(
                       this,
@@ -533,21 +579,21 @@ jobs:
                       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                   )
 
-                  val pausePi = PendingIntent.getService(
+                  val keepAlivePi = PendingIntent.getForegroundService(
                       this,
-                      1,
-                      Intent(this, GestureOverlayService::class.java).setAction(ACTION_PAUSE),
+                      2,
+                      Intent(this, GestureOverlayService::class.java).setAction(ACTION_UPDATE),
                       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                   )
 
                   val notif = NotificationCompat.Builder(this, CHANNEL_ID)
                       .setSmallIcon(R.drawable.ic_launcher_fg)
-                      .setContentTitle("ABH Gesture Active")
-                      .setContentText("Tap to settings • Pause & Hide anytime")
+                      .setContentTitle("ABH Gesture Running")
+                      .setContentText("Tap to open • Hide via app 'Hide Notification'")
                       .setOngoing(true)
                       .setSilent(true)
                       .setContentIntent(openPi)
-                      .addAction(0, "Pause & Hide", pausePi)
+                      .setDeleteIntent(keepAlivePi)
                       .setPriority(NotificationCompat.PRIORITY_MIN)
                       .build()
 
@@ -838,6 +884,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  GestureOverlayService.ensureChannel(this)
                   setContentView(buildUi())
 
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -883,7 +930,7 @@ jobs:
                       setTypeface(typeface, android.graphics.Typeface.BOLD)
                   })
                   root.addView(TextView(this).apply {
-                      text = "UPI Safe Mode (No Accessibility Permission Needed)"
+                      text = "Auto-Boot • Notification Safe • UPI Safe"
                       textSize = 13f
                       setTextColor(Color.parseColor("#4ADE80"))
                       setPadding(0, dp(2), 0, dp(16))
@@ -897,14 +944,14 @@ jobs:
                   statusCard.addView(statusText)
 
                   statusCard.addView(TextView(this).apply {
-                      text = "1. 'Allow Overlay' click panni permit kodunga.\n2. BHIM / GPay / Paytm ellam 100% work aagum.\n3. Float hide panna 'Hide Floating Circle' ON pannunga (Gestures work aagum)."
+                      text = "1. 'Allow Overlay' permit kodunga.\n2. Restart aanapram auto-start aaga: 'Autostart / Battery' -> Battery Unrestricted & Autostart ON pannunga.\n3. Notification marakka 'Hide Notification' -> Show notifications OFF pannunga (Gesture work aagum!)."
                       textSize = 12f
                       setTextColor(Color.parseColor("#CBD5E1"))
                       setPadding(0, dp(6), 0, dp(12))
                   })
 
-                  val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                  btnRow.addView(makeButton("Allow Overlay", "#0284C7") {
+                  val btnRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  btnRow1.addView(makeButton("Allow Overlay", "#0284C7") {
                       startActivity(
                           Intent(
                               Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -914,14 +961,20 @@ jobs:
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                       marginEnd = dp(6)
                   })
-                  btnRow.addView(makeButton("Battery / App Info", "#334155") {
-                      startActivity(
-                          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-                      )
+                  btnRow1.addView(makeButton("Hide Notification", "#0F766E") {
+                      openNotificationSettings()
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                       marginStart = dp(6)
                   })
-                  statusCard.addView(btnRow)
+                  statusCard.addView(btnRow1)
+
+                  statusCard.addView(makeButton("Autostart / Battery (App Info)", "#334155") {
+                      startActivity(
+                          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                      )
+                  }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                      topMargin = dp(8)
+                  })
 
                   enableSwitch = SwitchCompat(this).apply {
                       text = "Floating Hotspot Active (ON / OFF)"
@@ -1046,6 +1099,22 @@ jobs:
                   }
 
                   return scroll
+              }
+
+              private fun openNotificationSettings() {
+                  GestureOverlayService.ensureChannel(this)
+                  try {
+                      val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                          putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                          putExtra(Settings.EXTRA_CHANNEL_ID, GestureOverlayService.CHANNEL_ID)
+                      }
+                      startActivity(intent)
+                  } catch (_: Exception) {
+                      val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                          putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                      }
+                      startActivity(fallback)
+                  }
               }
 
               private fun addSlider(
