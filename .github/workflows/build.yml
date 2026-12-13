@@ -1,4 +1,4 @@
-name: Build Camera Gesture APK
+name: Build ABH Gesture APK
 
 on:
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
               -alias camgesture \
               -storepass GestureAppKey2026 \
               -keypass GestureAppKey2026 \
-              -dname "CN=CameraGesture, OU=App, O=Personal, L=Chennai, ST=TN, C=IN"
+              -dname "CN=ABHGesture, OU=App, O=Personal, L=Chennai, ST=TN, C=IN"
 
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -79,7 +79,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "CameraGestureApp"
+          rootProject.name = "ABHGestureApp"
           include(":app")
           EOF
 
@@ -212,8 +212,8 @@ jobs:
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">Camera Gesture</string>
-              <string name="tile_label">Cam Gesture</string>
+              <string name="app_name">ABH Gesture</string>
+              <string name="tile_label">ABH Gesture</string>
           </resources>
           EOF
 
@@ -287,6 +287,7 @@ jobs:
               private const val KEY_H = "ov_h"
               private const val KEY_ALPHA = "ov_alpha"
               private const val KEY_ENABLED = "ov_enabled"
+              private const val KEY_HIDDEN = "ov_hidden"
               private const val KEY_VIBRATE = "ov_vibrate"
 
               private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -316,6 +317,9 @@ jobs:
 
               fun isOverlayEnabled(ctx: Context) = sp(ctx).getBoolean(KEY_ENABLED, true)
               fun setOverlayEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(KEY_ENABLED, v).apply()
+
+              fun isVisualHidden(ctx: Context) = sp(ctx).getBoolean(KEY_HIDDEN, false)
+              fun setVisualHidden(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(KEY_HIDDEN, v).apply()
 
               fun isVibrateEnabled(ctx: Context) = sp(ctx).getBoolean(KEY_VIBRATE, true)
               fun setVibrateEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(KEY_VIBRATE, v).apply()
@@ -352,7 +356,7 @@ jobs:
                   val tile = qsTile ?: return
                   val active = Prefs.isOverlayEnabled(this) && Settings.canDrawOverlays(this)
                   tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-                  tile.label = if (active) "Cam Gesture ON" else "Cam Gesture OFF"
+                  tile.label = if (active) "ABH Gesture ON" else "ABH Gesture OFF"
                   tile.updateTile()
               }
           }
@@ -393,10 +397,11 @@ jobs:
           class GestureOverlayService : Service() {
 
               companion object {
-                  private const val CHANNEL_ID = "cam_gesture_channel"
+                  private const val CHANNEL_ID = "abh_gesture_channel"
                   private const val NOTIF_ID = 101
                   const val ACTION_UPDATE = "com.gesture.notch.UPDATE"
                   const val ACTION_STOP = "com.gesture.notch.STOP"
+                  const val ACTION_PAUSE = "com.gesture.notch.PAUSE"
 
                   fun startOrUpdate(ctx: Context) {
                       if (!Settings.canDrawOverlays(ctx) || !Prefs.isOverlayEnabled(ctx)) {
@@ -471,14 +476,16 @@ jobs:
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_PAUSE) {
+                      Prefs.setOverlayEnabled(this, false)
+                      removeOverlay()
+                      stopForegroundCompat()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
                   if (intent?.action == ACTION_STOP || !Settings.canDrawOverlays(this) || !Prefs.isOverlayEnabled(this)) {
                       removeOverlay()
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                          stopForeground(STOP_FOREGROUND_REMOVE)
-                      } else {
-                          @Suppress("DEPRECATION")
-                          stopForeground(true)
-                      }
+                      stopForegroundCompat()
                       stopSelf()
                       return START_NOT_STICKY
                   }
@@ -486,6 +493,15 @@ jobs:
                   ensureForeground()
                   createOrUpdateOverlay()
                   return START_STICKY
+              }
+
+              private fun stopForegroundCompat() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                      stopForeground(STOP_FOREGROUND_REMOVE)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      stopForeground(true)
+                  }
               }
 
               override fun onDestroy() {
@@ -502,7 +518,7 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       val channel = NotificationChannel(
                           CHANNEL_ID,
-                          "Camera Gesture Service",
+                          "ABH Gesture Service",
                           NotificationManager.IMPORTANCE_MIN
                       ).apply {
                           setShowBadge(false)
@@ -517,13 +533,21 @@ jobs:
                       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                   )
 
+                  val pausePi = PendingIntent.getService(
+                      this,
+                      1,
+                      Intent(this, GestureOverlayService::class.java).setAction(ACTION_PAUSE),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+
                   val notif = NotificationCompat.Builder(this, CHANNEL_ID)
                       .setSmallIcon(R.drawable.ic_launcher_fg)
-                      .setContentTitle("Camera Gesture Active")
-                      .setContentText("Tap to configure gestures")
+                      .setContentTitle("ABH Gesture Active")
+                      .setContentText("Tap to settings • Pause & Hide anytime")
                       .setOngoing(true)
                       .setSilent(true)
                       .setContentIntent(openPi)
+                      .addAction(0, "Pause & Hide", pausePi)
                       .setPriority(NotificationCompat.PRIORITY_MIN)
                       .build()
 
@@ -586,7 +610,7 @@ jobs:
 
               private fun applyNormalBackground(view: View) {
                   val alphaPercent = Prefs.getAlpha(this).coerceIn(0, 100)
-                  if (alphaPercent == 0) {
+                  if (Prefs.isVisualHidden(this) || alphaPercent == 0) {
                       view.setBackgroundColor(Color.argb(1, 0, 0, 0))
                       return
                   }
@@ -603,7 +627,7 @@ jobs:
 
               private fun setHighlight(active: Boolean) {
                   val view = overlayView ?: return
-                  if (!active) {
+                  if (!active || Prefs.isVisualHidden(this) || Prefs.getAlpha(this) == 0) {
                       applyNormalBackground(view)
                       return
                   }
@@ -807,6 +831,8 @@ jobs:
               )
 
               private lateinit var statusText: TextView
+              private lateinit var enableSwitch: SwitchCompat
+              private lateinit var hideSwitch: SwitchCompat
               private val slotSubtitleViews = mutableMapOf<String, TextView>()
               private val appNameCache = mutableMapOf<String, String>()
 
@@ -831,7 +857,11 @@ jobs:
                   super.onResume()
                   refreshStatus()
                   refreshAllGestureLabels()
-                  if (Settings.canDrawOverlays(this) && Prefs.isOverlayEnabled(this)) {
+                  val enabled = Prefs.isOverlayEnabled(this)
+                  if (enableSwitch.isChecked != enabled) enableSwitch.isChecked = enabled
+                  val hidden = Prefs.isVisualHidden(this)
+                  if (hideSwitch.isChecked != hidden) hideSwitch.isChecked = hidden
+                  if (Settings.canDrawOverlays(this) && enabled) {
                       GestureOverlayService.startOrUpdate(this)
                   }
               }
@@ -847,8 +877,8 @@ jobs:
                   scroll.addView(root)
 
                   root.addView(TextView(this).apply {
-                      text = "Camera Gesture Launcher"
-                      textSize = 22f
+                      text = "ABH Gesture"
+                      textSize = 24f
                       setTextColor(Color.WHITE)
                       setTypeface(typeface, android.graphics.Typeface.BOLD)
                   })
@@ -867,7 +897,7 @@ jobs:
                   statusCard.addView(statusText)
 
                   statusCard.addView(TextView(this).apply {
-                      text = "1. 'Allow Overlay' click panni permit kodunga.\n2. BHIM / GPay / Paytm ellam 100% work aagum.\n3. Camera-ku keezh vilimbil (Y = 34-42 dp) vaithaal touch nalla work aagum."
+                      text = "1. 'Allow Overlay' click panni permit kodunga.\n2. BHIM / GPay / Paytm ellam 100% work aagum.\n3. Float hide panna 'Hide Floating Circle' ON pannunga (Gestures work aagum)."
                       textSize = 12f
                       setTextColor(Color.parseColor("#CBD5E1"))
                       setPadding(0, dp(6), 0, dp(12))
@@ -893,8 +923,8 @@ jobs:
                   })
                   statusCard.addView(btnRow)
 
-                  val enableSwitch = SwitchCompat(this).apply {
-                      text = "Floating Camera Hotspot Active"
+                  enableSwitch = SwitchCompat(this).apply {
+                      text = "Floating Hotspot Active (ON / OFF)"
                       setTextColor(Color.WHITE)
                       isChecked = Prefs.isOverlayEnabled(this@MainActivity)
                       setPadding(0, dp(14), 0, dp(4))
@@ -904,6 +934,18 @@ jobs:
                       }
                   }
                   statusCard.addView(enableSwitch)
+
+                  hideSwitch = SwitchCompat(this).apply {
+                      text = "Hide Floating Circle (Invisible Mode)"
+                      setTextColor(Color.parseColor("#38BDF8"))
+                      isChecked = Prefs.isVisualHidden(this@MainActivity)
+                      setPadding(0, dp(6), 0, dp(4))
+                      setOnCheckedChangeListener { _, checked ->
+                          Prefs.setVisualHidden(this@MainActivity, checked)
+                          notifyOverlayUpdate()
+                      }
+                  }
+                  statusCard.addView(hideSwitch)
 
                   val vibrateSwitch = SwitchCompat(this).apply {
                       text = "Vibration Feedback"
@@ -953,12 +995,14 @@ jobs:
                       notifyOverlayUpdate()
                   }
 
-                  posCard.addView(makeButton("Reset Near Camera", "#334155") {
+                  posCard.addView(makeButton("Reset Near Camera (Show Circle)", "#334155") {
                       Prefs.setX(this, 0)
                       Prefs.setY(this, 36)
                       Prefs.setWidth(this, 64)
                       Prefs.setHeight(this, 32)
                       Prefs.setAlpha(this, 35)
+                      Prefs.setVisualHidden(this, false)
+                      hideSwitch.isChecked = false
                       seekX.progress = 150
                       seekY.progress = 36
                       seekW.progress = 64
@@ -1084,7 +1128,7 @@ jobs:
 
               private fun refreshStatus() {
                   if (Settings.canDrawOverlays(this)) {
-                      statusText.text = "Status: ACTIVE (UPI Safe Mode Ready)"
+                      statusText.text = "Status: ACTIVE (ABH Gesture Ready)"
                       statusText.setTextColor(Color.parseColor("#4ADE80"))
                   } else {
                       statusText.text = "Status: OFF ('Allow Overlay' Click Pannunga)"
@@ -1264,5 +1308,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CameraGesture-APK
+          name: ABH-Gesture-APK
           path: app/build/outputs/apk/release/app-release.apk
