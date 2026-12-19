@@ -160,6 +160,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
               <uses-permission android:name="android.permission.VIBRATE" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
@@ -194,6 +195,11 @@ jobs:
                           android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                           android:value="Floating camera gesture launcher overlay" />
                   </service>
+
+                  <service
+                      android:name=".KeepAliveJobService"
+                      android:exported="false"
+                      android:permission="android.permission.BIND_JOB_SERVICE" />
 
                   <receiver
                       android:name=".BootReceiver"
@@ -338,6 +344,90 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/gesture/notch/KeepAliveJobService.kt
+          package com.gesture.notch
+
+          import android.app.job.JobInfo
+          import android.app.job.JobParameters
+          import android.app.job.JobScheduler
+          import android.app.job.JobService
+          import android.content.ComponentName
+          import android.content.Context
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+
+          class KeepAliveJobService : JobService() {
+
+              companion object {
+                  private const val JOB_ID = 707
+
+                  fun schedule(ctx: Context) {
+                      try {
+                          val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+                          if (js.getPendingJob(JOB_ID) != null) return
+                          val info = JobInfo.Builder(
+                              JOB_ID,
+                              ComponentName(ctx, KeepAliveJobService::class.java)
+                          )
+                              .setPeriodic(15 * 60 * 1000L)
+                              .setPersisted(true)
+                              .build()
+                          js.schedule(info)
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              override fun onStartJob(params: JobParameters?): Boolean {
+                  if (!Prefs.isOverlayEnabled(this) || !Settings.canDrawOverlays(this)) {
+                      return false
+                  }
+                  if (GestureOverlayService.isRunning) {
+                      return false
+                  }
+                  try {
+                      GestureOverlayService.startOrUpdate(this)
+                      return false
+                  } catch (_: Exception) {
+                      val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
+                      val tempView = View(this).apply { setBackgroundColor(Color.argb(1, 0, 0, 0)) }
+                      val lp = WindowManager.LayoutParams(
+                          1,
+                          1,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                              WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                          PixelFormat.TRANSLUCENT
+                      ).apply {
+                          gravity = Gravity.TOP or Gravity.START
+                      }
+                      return try {
+                          wm.addView(tempView, lp)
+                          Handler(Looper.getMainLooper()).postDelayed({
+                              try {
+                                  GestureOverlayService.startOrUpdate(this)
+                              } catch (_: Exception) {}
+                              try {
+                                  wm.removeView(tempView)
+                              } catch (_: Exception) {}
+                              jobFinished(params, false)
+                          }, 200L)
+                          true
+                      } catch (_: Exception) {
+                          false
+                      }
+                  }
+              }
+
+              override fun onStopJob(params: JobParameters?): Boolean = true
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/gesture/notch/BootReceiver.kt
           package com.gesture.notch
 
@@ -349,6 +439,7 @@ jobs:
           class BootReceiver : BroadcastReceiver() {
               override fun onReceive(context: Context, intent: Intent?) {
                   if (Settings.canDrawOverlays(context) && Prefs.isOverlayEnabled(context)) {
+                      KeepAliveJobService.schedule(context)
                       try {
                           GestureOverlayService.startOrUpdate(context)
                       } catch (_: Exception) {}
@@ -368,6 +459,11 @@ jobs:
 
               override fun onStartListening() {
                   super.onStartListening()
+                  if (Prefs.isOverlayEnabled(this) && Settings.canDrawOverlays(this) && !GestureOverlayService.isRunning) {
+                      try {
+                          GestureOverlayService.startOrUpdate(this)
+                      } catch (_: Exception) {}
+                  }
                   refreshTile()
               }
 
@@ -401,9 +497,12 @@ jobs:
           import android.app.NotificationManager
           import android.app.PendingIntent
           import android.app.Service
+          import android.content.BroadcastReceiver
           import android.content.Context
           import android.content.Intent
+          import android.content.IntentFilter
           import android.content.pm.ServiceInfo
+          import android.content.res.Configuration
           import android.graphics.Color
           import android.graphics.PixelFormat
           import android.graphics.drawable.GradientDrawable
@@ -434,6 +533,9 @@ jobs:
                   private const val NOTIF_ID = 101
                   const val ACTION_UPDATE = "com.gesture.notch.UPDATE"
                   const val ACTION_STOP = "com.gesture.notch.STOP"
+
+                  @Volatile
+                  var isRunning: Boolean = false
 
                   fun ensureChannel(ctx: Context) {
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -483,6 +585,19 @@ jobs:
               private val tapSlopPx by lazy { dpToPx(12).toFloat() }
               private val swipeThresholdPx by lazy { dpToPx(24).toFloat() }
 
+              private val screenReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context?, intent: Intent?) {
+                      if (Prefs.isOverlayEnabled(this@GestureOverlayService) &&
+                          Settings.canDrawOverlays(this@GestureOverlayService)
+                      ) {
+                          if (overlayView == null || overlayView?.isAttachedToWindow != true) {
+                              overlayView = null
+                          }
+                          createOrUpdateOverlay()
+                      }
+                  }
+              }
+
               private val longPressRunnable = Runnable {
                   if (!hasMovedBeyondTapSlop && !actionTriggered) {
                       actionTriggered = true
@@ -518,7 +633,18 @@ jobs:
 
               override fun onCreate() {
                   super.onCreate()
+                  isRunning = true
                   windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  val filter = IntentFilter().apply {
+                      addAction(Intent.ACTION_USER_PRESENT)
+                      addAction(Intent.ACTION_SCREEN_ON)
+                  }
+                  ContextCompat.registerReceiver(
+                      this,
+                      screenReceiver,
+                      filter,
+                      ContextCompat.RECEIVER_NOT_EXPORTED
+                  )
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -529,14 +655,26 @@ jobs:
                       return START_NOT_STICKY
                   }
 
+                  KeepAliveJobService.schedule(this)
                   ensureForeground(forceRepublish = true)
+                  if (overlayView?.isAttachedToWindow != true) {
+                      overlayView = null
+                  }
                   createOrUpdateOverlay()
                   return START_STICKY
+              }
+
+              override fun onConfigurationChanged(newConfig: Configuration) {
+                  super.onConfigurationChanged(newConfig)
+                  if (Prefs.isOverlayEnabled(this) && Settings.canDrawOverlays(this)) {
+                      createOrUpdateOverlay()
+                  }
               }
 
               override fun onTaskRemoved(rootIntent: Intent?) {
                   super.onTaskRemoved(rootIntent)
                   if (Prefs.isOverlayEnabled(this) && Settings.canDrawOverlays(this)) {
+                      KeepAliveJobService.schedule(applicationContext)
                       try {
                           val pi = PendingIntent.getBroadcast(
                               applicationContext,
@@ -545,7 +683,11 @@ jobs:
                               PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                           )
                           val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                          am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 800L, pi)
+                          am.setAndAllowWhileIdle(
+                              AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                              SystemClock.elapsedRealtime() + 600L,
+                              pi
+                          )
                       } catch (_: Exception) {}
                   }
               }
@@ -560,8 +702,12 @@ jobs:
               }
 
               override fun onDestroy() {
+                  isRunning = false
                   super.onDestroy()
                   clearTimers()
+                  try {
+                      unregisterReceiver(screenReceiver)
+                  } catch (_: Exception) {}
                   removeOverlay()
               }
 
@@ -648,7 +794,17 @@ jobs:
                           applyNormalBackground(view)
                           try {
                               windowManager?.updateViewLayout(view, params)
-                          } catch (_: Exception) {}
+                          } catch (_: Exception) {
+                              overlayView = null
+                              try {
+                                  val fresh = View(this).apply {
+                                      setOnTouchListener { _, event -> handleTouch(event) }
+                                  }
+                                  overlayView = fresh
+                                  applyNormalBackground(fresh)
+                                  windowManager?.addView(fresh, params)
+                              } catch (_: Exception) {}
+                          }
                       }
                   }
               }
@@ -841,6 +997,7 @@ jobs:
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
+          import android.os.PowerManager
           import android.provider.Settings
           import android.text.Editable
           import android.text.TextWatcher
@@ -873,6 +1030,7 @@ jobs:
               )
 
               private lateinit var statusText: TextView
+              private lateinit var batteryBtn: Button
               private lateinit var enableSwitch: SwitchCompat
               private lateinit var hideSwitch: SwitchCompat
               private val slotSubtitleViews = mutableMapOf<String, TextView>()
@@ -881,6 +1039,7 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   GestureOverlayService.ensureChannel(this)
+                  KeepAliveJobService.schedule(this)
                   setContentView(buildUi())
               }
 
@@ -888,6 +1047,7 @@ jobs:
                   super.onResume()
                   refreshStatus()
                   refreshAllGestureLabels()
+                  KeepAliveJobService.schedule(this)
                   val enabled = Prefs.isOverlayEnabled(this)
                   if (enableSwitch.isChecked != enabled) enableSwitch.isChecked = enabled
                   val hidden = Prefs.isVisualHidden(this)
@@ -914,7 +1074,7 @@ jobs:
                       setTypeface(typeface, android.graphics.Typeface.BOLD)
                   })
                   root.addView(TextView(this).apply {
-                      text = "Silent Background • Auto-Boot • UPI Safe"
+                      text = "24/7 Watchdog • Auto-Heal • UPI Safe"
                       textSize = 13f
                       setTextColor(Color.parseColor("#4ADE80"))
                       setPadding(0, dp(2), 0, dp(16))
@@ -928,7 +1088,7 @@ jobs:
                   statusCard.addView(statusText)
 
                   statusCard.addView(TextView(this).apply {
-                      text = "1. 'Allow Overlay' permit kodunga.\n2. Notification auto-va hide aagum (Android 13+).\n3. Restart aanapram auto-start aaga: 'Autostart / Battery' -> Battery Unrestricted & Autostart ON pannunga."
+                      text = "1. 'Allow Overlay' permit kodunga.\n2. Gesture stop aagama irukka 'Fix Background Kill' click panni Allow kodunga.\n3. 'Autostart / App Info' -> Autostart ON pannunga."
                       textSize = 12f
                       setTextColor(Color.parseColor("#CBD5E1"))
                       setPadding(0, dp(6), 0, dp(12))
@@ -945,7 +1105,7 @@ jobs:
                   }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                       marginEnd = dp(6)
                   })
-                  btnRow1.addView(makeButton("Autostart / Battery", "#334155") {
+                  btnRow1.addView(makeButton("Autostart / App Info", "#334155") {
                       startActivity(
                           Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
                       )
@@ -953,6 +1113,19 @@ jobs:
                       marginStart = dp(6)
                   })
                   statusCard.addView(btnRow1)
+
+                  batteryBtn = makeButton("Fix Background Kill (Allow Battery)", "#D97706") {
+                      requestBatteryIgnore()
+                  }
+                  statusCard.addView(
+                      batteryBtn,
+                      LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply {
+                          topMargin = dp(8)
+                      }
+                  )
 
                   enableSwitch = SwitchCompat(this).apply {
                       text = "Floating Hotspot Active (ON / OFF)"
@@ -1079,6 +1252,21 @@ jobs:
                   return scroll
               }
 
+              private fun requestBatteryIgnore() {
+                  try {
+                      startActivity(
+                          Intent(
+                              Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                              Uri.parse("package:$packageName")
+                          )
+                      )
+                  } catch (_: Exception) {
+                      try {
+                          startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                      } catch (_: Exception) {}
+                  }
+              }
+
               private fun addSlider(
                   parent: LinearLayout,
                   label: String,
@@ -1164,6 +1352,19 @@ jobs:
                   } else {
                       statusText.text = "Status: OFF ('Allow Overlay' Click Pannunga)"
                       statusText.setTextColor(Color.parseColor("#FB7185"))
+                  }
+
+                  val pm = getSystemService(POWER_SERVICE) as PowerManager
+                  val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
+                  val bg = GradientDrawable().apply {
+                      setColor(Color.parseColor(if (ignoring) "#15803D" else "#D97706"))
+                      cornerRadius = dp(10).toFloat()
+                  }
+                  batteryBtn.background = bg
+                  batteryBtn.text = if (ignoring) {
+                      "Background Battery: Unrestricted (OK)"
+                  } else {
+                      "Fix Background Kill (Tap to Allow)"
                   }
               }
 
