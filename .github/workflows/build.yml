@@ -277,7 +277,7 @@ jobs:
           </adaptive-icon>
           EOF
 
-      - name: Generate Service & Helper Code
+      - name: Generate Helper & Background Code
         run: |
           cat << 'EOF' > app/src/main/java/com/gesture/notch/Prefs.kt
           package com.gesture.notch
@@ -299,6 +299,12 @@ jobs:
               const val KEY_SWIPE_UP_HOLD = "g_swipe_up_hold"
               const val KEY_SWIPE_DOWN_HOLD = "g_swipe_down_hold"
 
+              const val DISPLAY_NONE = 0
+              const val DISPLAY_NAME = 1
+              const val DISPLAY_DATE = 2
+              const val DISPLAY_BATTERY = 3
+              const val DISPLAY_DATE_BATTERY = 4
+
               private const val KEY_X = "ov_x"
               private const val KEY_Y = "ov_y"
               private const val KEY_W = "ov_w"
@@ -307,6 +313,10 @@ jobs:
               private const val KEY_ENABLED = "ov_enabled"
               private const val KEY_HIDDEN = "ov_hidden"
               private const val KEY_VIBRATE = "ov_vibrate"
+              private const val KEY_DISPLAY_MODE = "ov_display_mode"
+              private const val KEY_CUSTOM_NAME = "ov_custom_name"
+              private const val KEY_TEXT_SIZE = "ov_text_size"
+              private const val KEY_TEXT_COLOR = "ov_text_color"
 
               private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
@@ -341,6 +351,18 @@ jobs:
 
               fun isVibrateEnabled(ctx: Context) = sp(ctx).getBoolean(KEY_VIBRATE, true)
               fun setVibrateEnabled(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(KEY_VIBRATE, v).apply()
+
+              fun getDisplayMode(ctx: Context) = sp(ctx).getInt(KEY_DISPLAY_MODE, DISPLAY_NONE)
+              fun setDisplayMode(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_DISPLAY_MODE, v).apply()
+
+              fun getCustomName(ctx: Context) = sp(ctx).getString(KEY_CUSTOM_NAME, "ABH") ?: "ABH"
+              fun setCustomName(ctx: Context, v: String) = sp(ctx).edit().putString(KEY_CUSTOM_NAME, v).apply()
+
+              fun getTextSize(ctx: Context) = sp(ctx).getInt(KEY_TEXT_SIZE, 12)
+              fun setTextSize(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_TEXT_SIZE, v).apply()
+
+              fun getTextColor(ctx: Context) = sp(ctx).getInt(KEY_TEXT_COLOR, 0)
+              fun setTextColor(ctx: Context, v: Int) = sp(ctx).edit().putInt(KEY_TEXT_COLOR, v).apply()
           }
           EOF
 
@@ -489,6 +511,8 @@ jobs:
           }
           EOF
 
+      - name: Generate Overlay Service Code
+        run: |
           cat << 'EOF' > app/src/main/java/com/gesture/notch/GestureOverlayService.kt
           package com.gesture.notch
 
@@ -505,7 +529,9 @@ jobs:
           import android.content.res.Configuration
           import android.graphics.Color
           import android.graphics.PixelFormat
+          import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
+          import android.os.BatteryManager
           import android.os.Build
           import android.os.Handler
           import android.os.IBinder
@@ -515,14 +541,18 @@ jobs:
           import android.os.Vibrator
           import android.os.VibratorManager
           import android.provider.Settings
+          import android.text.TextUtils
           import android.util.TypedValue
           import android.view.Gravity
           import android.view.MotionEvent
-          import android.view.View
           import android.view.WindowManager
+          import android.widget.TextView
           import android.widget.Toast
           import androidx.core.app.NotificationCompat
           import androidx.core.content.ContextCompat
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
           import kotlin.math.abs
           import kotlin.math.hypot
 
@@ -570,7 +600,7 @@ jobs:
               private enum class SwipeDir { RIGHT, LEFT, UP, DOWN }
 
               private var windowManager: WindowManager? = null
-              private var overlayView: View? = null
+              private var overlayView: TextView? = null
               private val handler = Handler(Looper.getMainLooper())
               private var foregroundStarted = false
 
@@ -587,9 +617,15 @@ jobs:
 
               private val screenReceiver = object : BroadcastReceiver() {
                   override fun onReceive(context: Context?, intent: Intent?) {
-                      if (Prefs.isOverlayEnabled(this@GestureOverlayService) &&
-                          Settings.canDrawOverlays(this@GestureOverlayService)
+                      if (!Prefs.isOverlayEnabled(this@GestureOverlayService) ||
+                          !Settings.canDrawOverlays(this@GestureOverlayService)
                       ) {
+                          return
+                      }
+                      val act = intent?.action
+                      if (act == Intent.ACTION_BATTERY_CHANGED || act == Intent.ACTION_DATE_CHANGED || act == Intent.ACTION_TIMEZONE_CHANGED) {
+                          overlayView?.let { applyOverlayText(it) }
+                      } else {
                           if (overlayView == null || overlayView?.isAttachedToWindow != true) {
                               overlayView = null
                           }
@@ -638,6 +674,9 @@ jobs:
                   val filter = IntentFilter().apply {
                       addAction(Intent.ACTION_USER_PRESENT)
                       addAction(Intent.ACTION_SCREEN_ON)
+                      addAction(Intent.ACTION_BATTERY_CHANGED)
+                      addAction(Intent.ACTION_DATE_CHANGED)
+                      addAction(Intent.ACTION_TIMEZONE_CHANGED)
                   }
                   ContextCompat.registerReceiver(
                       this,
@@ -758,6 +797,19 @@ jobs:
                   overlayView = null
               }
 
+              private fun buildNewOverlayView(): TextView {
+                  return TextView(this).apply {
+                      gravity = Gravity.CENTER
+                      isSingleLine = true
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      setPadding(dpToPx(4), 0, dpToPx(4), 0)
+                      setTypeface(typeface, Typeface.BOLD)
+                      setShadowLayer(4f, 0f, 1f, Color.BLACK)
+                      setOnTouchListener { _, event -> handleTouch(event) }
+                  }
+              }
+
               private fun createOrUpdateOverlay() {
                   val params = WindowManager.LayoutParams(
                       dpToPx(Prefs.getWidth(this)),
@@ -781,27 +833,26 @@ jobs:
                   }
 
                   if (overlayView == null) {
-                      val view = View(this).apply {
-                          setOnTouchListener { _, event -> handleTouch(event) }
-                      }
+                      val view = buildNewOverlayView()
                       overlayView = view
                       applyNormalBackground(view)
+                      applyOverlayText(view)
                       try {
                           windowManager?.addView(view, params)
                       } catch (_: Exception) {}
                   } else {
                       overlayView?.let { view ->
                           applyNormalBackground(view)
+                          applyOverlayText(view)
                           try {
                               windowManager?.updateViewLayout(view, params)
                           } catch (_: Exception) {
                               overlayView = null
                               try {
-                                  val fresh = View(this).apply {
-                                      setOnTouchListener { _, event -> handleTouch(event) }
-                                  }
+                                  val fresh = buildNewOverlayView()
                                   overlayView = fresh
                                   applyNormalBackground(fresh)
+                                  applyOverlayText(fresh)
                                   windowManager?.addView(fresh, params)
                               } catch (_: Exception) {}
                           }
@@ -809,7 +860,45 @@ jobs:
                   }
               }
 
-              private fun applyNormalBackground(view: View) {
+              private fun applyOverlayText(view: TextView) {
+                  if (Prefs.isVisualHidden(this)) {
+                      view.text = ""
+                      return
+                  }
+                  val txt = when (Prefs.getDisplayMode(this)) {
+                      Prefs.DISPLAY_NAME -> Prefs.getCustomName(this)
+                      Prefs.DISPLAY_DATE -> getDateText()
+                      Prefs.DISPLAY_BATTERY -> getBatteryText()
+                      Prefs.DISPLAY_DATE_BATTERY -> "${getDateText()} • ${getBatteryText()}"
+                      else -> ""
+                  }
+                  view.text = txt
+                  view.setTextSize(TypedValue.COMPLEX_UNIT_SP, Prefs.getTextSize(this).coerceIn(8, 22).toFloat())
+                  val colorHex = when (Prefs.getTextColor(this)) {
+                      1 -> "#38BDF8"
+                      2 -> "#4ADE80"
+                      3 -> "#FACC15"
+                      else -> "#FFFFFF"
+                  }
+                  view.setTextColor(Color.parseColor(colorHex))
+              }
+
+              private fun getDateText(): String {
+                  return SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date())
+              }
+
+              private fun getBatteryText(): String {
+                  val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                  val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                  val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                  val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                  val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                      status == BatteryManager.BATTERY_STATUS_FULL
+                  val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else 0
+                  return if (charging) "⚡$pct%" else "$pct%"
+              }
+
+              private fun applyNormalBackground(view: TextView) {
                   val alphaPercent = Prefs.getAlpha(this).coerceIn(0, 100)
                   if (Prefs.isVisualHidden(this) || alphaPercent == 0) {
                       view.setBackgroundColor(Color.argb(1, 0, 0, 0))
@@ -1140,7 +1229,7 @@ jobs:
                   statusCard.addView(enableSwitch)
 
                   hideSwitch = SwitchCompat(this).apply {
-                      text = "Hide Floating Circle (Invisible Mode)"
+                      text = "Hide Floating Circle & Text (Full Invisible)"
                       setTextColor(Color.parseColor("#38BDF8"))
                       isChecked = Prefs.isVisualHidden(this@MainActivity)
                       setPadding(0, dp(6), 0, dp(4))
@@ -1163,6 +1252,121 @@ jobs:
                   statusCard.addView(vibrateSwitch)
                   root.addView(statusCard)
 
+                  // Float Display Card (Name / Date / Battery)
+                  val displayCard = makeCard()
+                  displayCard.addView(TextView(this).apply {
+                      text = "Float Display (Name / Date / Battery)"
+                      textSize = 16f
+                      setTextColor(Color.parseColor("#38BDF8"))
+                      setTypeface(typeface, android.graphics.Typeface.BOLD)
+                      setPadding(0, 0, 0, dp(6))
+                  })
+
+                  val modes = listOf(
+                      Prefs.DISPLAY_NONE to "None (No Text)",
+                      Prefs.DISPLAY_NAME to "Custom Name",
+                      Prefs.DISPLAY_DATE to "Date (e.g. 19 Dec)",
+                      Prefs.DISPLAY_BATTERY to "Battery Level (e.g. 85%)",
+                      Prefs.DISPLAY_DATE_BATTERY to "Date + Battery (19 Dec • 85%)"
+                  )
+
+                  val nameInput = EditText(this).apply {
+                      hint = "Enter name to show on float..."
+                      setText(Prefs.getCustomName(this@MainActivity))
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.parseColor("#64748B"))
+                      setSingleLine(true)
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#0F172A"))
+                          cornerRadius = dp(10).toFloat()
+                          setStroke(dp(1), Color.parseColor("#334155"))
+                      }
+                      setPadding(dp(12), dp(10), dp(12), dp(10))
+                      visibility = if (Prefs.getDisplayMode(this@MainActivity) == Prefs.DISPLAY_NAME) {
+                          View.VISIBLE
+                      } else {
+                          View.GONE
+                      }
+                  }
+                  nameInput.addTextChangedListener(object : TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                          Prefs.setCustomName(this@MainActivity, s?.toString() ?: "")
+                          notifyOverlayUpdate()
+                      }
+                      override fun afterTextChanged(s: Editable?) {}
+                  })
+
+                  val radioGroup = RadioGroup(this).apply {
+                      orientation = RadioGroup.VERTICAL
+                  }
+                  val currentMode = Prefs.getDisplayMode(this)
+                  modes.forEach { (modeId, label) ->
+                      val rb = RadioButton(this).apply {
+                          id = View.generateViewId()
+                          tag = modeId
+                          text = label
+                          setTextColor(Color.parseColor("#E2E8F0"))
+                          textSize = 14f
+                      }
+                      radioGroup.addView(rb)
+                      if (modeId == currentMode) {
+                          radioGroup.check(rb.id)
+                      }
+                  }
+                  radioGroup.setOnCheckedChangeListener { group, checkedId ->
+                      val rb = group.findViewById<RadioButton>(checkedId) ?: return@setOnCheckedChangeListener
+                      val chosenMode = rb.tag as Int
+                      Prefs.setDisplayMode(this, chosenMode)
+                      nameInput.visibility = if (chosenMode == Prefs.DISPLAY_NAME) View.VISIBLE else View.GONE
+                      notifyOverlayUpdate()
+                  }
+                  displayCard.addView(radioGroup)
+                  displayCard.addView(nameInput, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply {
+                      topMargin = dp(8)
+                  })
+
+                  addSlider(
+                      displayCard,
+                      "Text Size",
+                      14,
+                      (Prefs.getTextSize(this) - 8).coerceIn(0, 14),
+                      { "${it + 8} sp" }
+                  ) {
+                      Prefs.setTextSize(this, it + 8)
+                      notifyOverlayUpdate()
+                  }
+
+                  displayCard.addView(TextView(this).apply {
+                      text = "Text Color"
+                      textSize = 13f
+                      setTextColor(Color.parseColor("#E2E8F0"))
+                      setPadding(0, dp(8), 0, dp(6))
+                  })
+
+                  val colorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  val colorOptions = listOf(
+                      0 to ("White" to "#475569"),
+                      1 to ("Cyan" to "#0284C7"),
+                      2 to ("Green" to "#15803D"),
+                      3 to ("Yellow" to "#CA8A04")
+                  )
+                  colorOptions.forEach { (idx, pair) ->
+                      val (cName, cHex) = pair
+                      colorRow.addView(makeButton(cName, cHex) {
+                          Prefs.setTextColor(this, idx)
+                          notifyOverlayUpdate()
+                      }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                          if (idx < 3) marginEnd = dp(6)
+                      })
+                  }
+                  displayCard.addView(colorRow)
+                  root.addView(displayCard)
+
+                  // Position & Size Card
                   val posCard = makeCard()
                   posCard.addView(TextView(this).apply {
                       text = "Camera Position & Size"
@@ -1186,7 +1390,7 @@ jobs:
                       Prefs.setY(this, it)
                       notifyOverlayUpdate()
                   }
-                  seekW = addSlider(posCard, "Width", 180, Prefs.getWidth(this), { "${it.coerceAtLeast(24)} dp" }) {
+                  seekW = addSlider(posCard, "Width", 240, Prefs.getWidth(this), { "${it.coerceAtLeast(24)} dp" }) {
                       Prefs.setWidth(this, it.coerceAtLeast(24))
                       notifyOverlayUpdate()
                   }
@@ -1194,7 +1398,7 @@ jobs:
                       Prefs.setHeight(this, it.coerceAtLeast(24))
                       notifyOverlayUpdate()
                   }
-                  seekA = addSlider(posCard, "Visibility (0% = Invisible)", 90, Prefs.getAlpha(this), { "$it%" }) {
+                  seekA = addSlider(posCard, "Circle Visibility (0% = Only Text)", 90, Prefs.getAlpha(this), { "$it%" }) {
                       Prefs.setAlpha(this, it)
                       notifyOverlayUpdate()
                   }
